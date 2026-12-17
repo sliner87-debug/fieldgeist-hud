@@ -1,0 +1,113 @@
+name: Build FieldGeist HUD APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set Up Eclipse Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Web & Capacitor Dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build Vite Production Web Assets
+        run: npm run build
+
+      - name: Scaffold or Sync Capacitor Android Platform
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          fi
+
+      - name: Inject FieldGeist Permissions into AndroidManifest.xml
+        run: |
+          python3 - << 'PY_EOF'
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          xml = manifest_path.read_text(encoding="utf-8")
+
+          entries = [
+              ('android.permission.INTERNET"', '<uses-permission android:name="android.permission.INTERNET" />'),
+              ('android.permission.ACCESS_NETWORK_STATE"', '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'),
+              ('android.permission.BLUETOOTH"', '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />'),
+              ('android.permission.BLUETOOTH_ADMIN"', '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />'),
+              ('android.permission.BLUETOOTH_SCAN"', '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" />'),
+              ('android.permission.BLUETOOTH_CONNECT"', '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />'),
+              ('android.permission.ACCESS_WIFI_STATE"', '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />'),
+              ('android.permission.CHANGE_WIFI_STATE"', '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />'),
+              ('android.permission.RECORD_AUDIO"', '<uses-permission android:name="android.permission.RECORD_AUDIO" />'),
+              ('android.permission.MODIFY_AUDIO_SETTINGS"', '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'),
+              ('android.permission.ACCESS_COARSE_LOCATION"', '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />'),
+              ('android.permission.ACCESS_FINE_LOCATION"', '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />'),
+              ('android.permission.VIBRATE"', '<uses-permission android:name="android.permission.VIBRATE" />'),
+              ('android.permission.HIGH_SAMPLING_RATE_SENSORS"', '<uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />'),
+              ('android.hardware.bluetooth_le"', '<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />'),
+              ('android.hardware.microphone"', '<uses-feature android:name="android.hardware.microphone" android:required="false" />'),
+              ('android.hardware.location.gps"', '<uses-feature android:name="android.hardware.location.gps" android:required="false" />'),
+              ('android.hardware.sensor.barometer"', '<uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />'),
+              ('android.hardware.sensor.compass"', '<uses-feature android:name="android.hardware.sensor.compass" android:required="false" />'),
+              ('android.hardware.sensor.light"', '<uses-feature android:name="android.hardware.sensor.light" android:required="false" />'),
+          ]
+
+          missing = [tag for key, tag in entries if key not in xml]
+          if missing:
+              block = "\n    " + "\n    ".join(missing) + "\n</manifest>"
+              xml = xml.replace("</manifest>", block, 1)
+              manifest_path.write_text(xml, encoding="utf-8")
+          PY_EOF
+
+      - name: Verify or Generate Android Debug Keystore
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Assemble Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Compiled APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldgeist-hud-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          overwrite: true

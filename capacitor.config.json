@@ -1,0 +1,14 @@
+{
+  "appId": "com.terravault.fieldgeist",
+  "appName": "FieldGeist HUD",
+  "webDir": "dist",
+  "backgroundColor": "#06090f",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": true
+  }
+}
