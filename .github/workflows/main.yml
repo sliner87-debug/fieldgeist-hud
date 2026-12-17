@@ -2,9 +2,7 @@ name: Build FieldGeist HUD APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -13,99 +11,98 @@ permissions:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Set Up Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Set Up Eclipse Temurin JDK 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Web & Capacitor Dependencies
-        run: npm install --legacy-peer-deps
-
-      - name: Build Vite Production Web Assets
-        run: npm run build
-
-      - name: Scaffold or Sync Capacitor Android Platform
+      - name: Install & Build Web Assets
         run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
-          npx cap sync android
-          if [ -n "${ANDROID_HOME:-}" ]; then
-            echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          fi
+          npm install --legacy-peer-deps
+          npm run build
 
-      - name: Inject FieldGeist Permissions into AndroidManifest.xml
+      - name: Sync Capacitor Android
+        run: |
+          if [ ! -d "android" ]; then npx cap add android; fi
+          npx cap sync android
+          if [ -n "${ANDROID_HOME:-}" ]; then echo "sdk.dir=$ANDROID_HOME" > android/local.properties; fi
+
+      - name: Patch Manifest Permissions & Fix System Bar Overlap
         run: |
           python3 - << 'PY_EOF'
+          import re
           from pathlib import Path
 
-          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-          xml = manifest_path.read_text(encoding="utf-8")
-
-          entries = [
-              ('android.permission.INTERNET"', '<uses-permission android:name="android.permission.INTERNET" />'),
-              ('android.permission.ACCESS_NETWORK_STATE"', '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'),
-              ('android.permission.BLUETOOTH"', '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />'),
-              ('android.permission.BLUETOOTH_ADMIN"', '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />'),
-              ('android.permission.BLUETOOTH_SCAN"', '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" />'),
-              ('android.permission.BLUETOOTH_CONNECT"', '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />'),
-              ('android.permission.ACCESS_WIFI_STATE"', '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />'),
-              ('android.permission.CHANGE_WIFI_STATE"', '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />'),
-              ('android.permission.RECORD_AUDIO"', '<uses-permission android:name="android.permission.RECORD_AUDIO" />'),
-              ('android.permission.MODIFY_AUDIO_SETTINGS"', '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'),
-              ('android.permission.ACCESS_COARSE_LOCATION"', '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />'),
-              ('android.permission.ACCESS_FINE_LOCATION"', '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />'),
-              ('android.permission.VIBRATE"', '<uses-permission android:name="android.permission.VIBRATE" />'),
-              ('android.permission.HIGH_SAMPLING_RATE_SENSORS"', '<uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />'),
-              ('android.hardware.bluetooth_le"', '<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />'),
-              ('android.hardware.microphone"', '<uses-feature android:name="android.hardware.microphone" android:required="false" />'),
-              ('android.hardware.location.gps"', '<uses-feature android:name="android.hardware.location.gps" android:required="false" />'),
-              ('android.hardware.sensor.barometer"', '<uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />'),
-              ('android.hardware.sensor.compass"', '<uses-feature android:name="android.hardware.sensor.compass" android:required="false" />'),
-              ('android.hardware.sensor.light"', '<uses-feature android:name="android.hardware.sensor.light" android:required="false" />'),
+          mp = Path("android/app/src/main/AndroidManifest.xml")
+          xml = mp.read_text(encoding="utf-8")
+          perms = [
+              'android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE',
+              'android.permission.BLUETOOTH_SCAN', 'android.permission.BLUETOOTH_CONNECT',
+              'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS',
+              'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_FINE_LOCATION',
+              'android.permission.VIBRATE'
           ]
+          add = [f'<uses-permission android:name="{p}" />' for p in perms if p not in xml]
+          if add:
+              xml = xml.replace("</manifest>", "\n    " + "\n    ".join(add) + "\n</manifest>", 1)
+              mp.write_text(xml, encoding="utf-8")
 
-          missing = [tag for key, tag in entries if key not in xml]
-          if missing:
-              block = "\n    " + "\n    ".join(missing) + "\n</manifest>"
-              xml = xml.replace("</manifest>", block, 1)
-              manifest_path.write_text(xml, encoding="utf-8")
+          vg = Path("android/variables.gradle")
+          sdk = 34
+          if vg.exists():
+              m = re.search(r"compileSdkVersion\s*=\s*(\d+)", vg.read_text(encoding="utf-8"))
+              if m: sdk = int(m.group(1))
+
+          sp = Path("android/app/src/main/res/values/styles.xml")
+          if sp.exists() and sdk >= 35:
+              sxml = sp.read_text(encoding="utf-8")
+              opt = '<item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>'
+              if "windowOptOutEdgeToEdgeEnforcement" not in sxml:
+                  sxml = sxml.replace("</style>", f"    {opt}\n    </style>")
+                  sp.write_text(sxml, encoding="utf-8")
+
+          for jp in Path("android/app/src/main/java").rglob("MainActivity.java"):
+              pkg_m = re.search(r"package\s+([\w.]+);", jp.read_text(encoding="utf-8"))
+              pkg = pkg_m.group(1) if pkg_m else "com.terravault.fieldgeist"
+              jp.write_text(f"""package {pkg};
+
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import androidx.core.view.WindowCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {{
+              @Override
+              public void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                  getWindow().setStatusBarColor(Color.parseColor("#0b111a"));
+                  getWindow().setNavigationBarColor(Color.parseColor("#0b111a"));
+              }}
+          }}
+          """, encoding="utf-8")
           PY_EOF
 
-      - name: Verify or Generate Android Debug Keystore
+      - name: Keystore & Assemble APK
         run: |
           mkdir -p ~/.android
           if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore ~/.android/debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
 
-      - name: Assemble Debug APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Upload Compiled APK Artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: fieldgeist-hud-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
